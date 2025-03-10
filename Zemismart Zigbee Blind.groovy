@@ -43,9 +43,10 @@
  * 3.3.3 (2023-10-20) [kkossev]   - _TZE200_zah67ekd checks; code reformatting;
  * 3.3.4 (2023-12-13) [kkossev]   - added _TZE200_cxu0jkjk (AM02); _TZE200_nv6nxo0c
  * 3.4.0 (2024-03-02) [kkossev]   - Groovy lint; added targetPosition attribute; minor bug fixes; added _TZE200_gaj531w3; POSITION_UPDATE_TIMEOUT default value changed to 15 seconds;
- * 3.5.0 (2025-03-08) [kkossev]   - (dev. branch) secured settings.mode and settings.direction for null values; added add checkDriverVersion(); added TS0601 _TZE284_myikb7qz; _TZE200_9p5xmj5r Hiladuo Motorized roller shade; Lidl _TZB000_42ha4rsc
+ * 3.5.0 (2025-03-08) [kkossev]   - secured settings.mode and settings.direction for null values; added add checkDriverVersion(); added TS0601 _TZE284_myikb7qz; _TZE200_9p5xmj5r Hiladuo Motorized roller shade; Lidl _TZB000_42ha4rsc
  *                                  added _TZE204_57hjqelq _TZE200_axgvo9jh _TZE200_zxxfv8wi _TZE204_lh3arisb _TZE200_eegnwoyw _TZE600_ogyg1y6b _TZE200_cpbo62rn _TZE200_libht6ua  _TZE200_zvo63cmo _TZE200_g5xqosu7 _TZE204_g5xqosu7 _TZE204_r0jdjrvi _TZE200_p2qzzazi _TZE200_clm4gdw4 _TZE200_2vfxweng _TZE204_2rvvqjoa _TZE200_zyrdrmno _TZE200_p6vz3wzt _TZE200_jhkttplm _TZE200_5nldle7w
  *                                  hopefully fixed _TZE200_pw7mji0l setlevel position; added _TZE200_eevqq1uv ; added _TZE200_icka1clh AM43; added TS011F manufacturers _TZ3000_8h7wgocw _TZ3000_e3vhyirx _TZ3000_yruungrl _TZ3000_jwv3cwak _TZ3000_74hsp7qy _TZ3210_dwytrmda
+ * 3.5.1 (2025-03-10) [kkossev]   - (dev. branch) - TS0601 _TZE284_myikb7qz Tuya DPs updates - Tnx @dan18 (uses ZM85 calibration commands?) 
  *
  *                                TODO: replace Presence w/ healthCheck
  *                                TODO: add Ping() command
@@ -58,7 +59,7 @@ import groovy.transform.Field
 import hubitat.zigbee.zcl.DataType
 
 private String textVersion() {
-    return '3.5.0 - 2025-03-08 8:57 PM'
+    return '3.5.0 - 2025-03-10 9:20 PM'
 }
 
 private String textCopyright() {
@@ -248,6 +249,8 @@ boolean isCurtainMotor() {
     String manufacturer = device.getDataValue('manufacturer')
     return manufacturer in ['_TYST11_cowvfni3', '_TZE200_cowvfni3', '_TYST11_cowvfr']
 }
+
+boolean isPlantationShutter() { return device.getDataValue('manufacturer') in ['_TZE284_myikb7qz'] }
 
 boolean isMoesCoverSwitch() { return device.getDataValue('manufacturer') in ['_TZE200_nhyj64w2'] }
 
@@ -630,7 +633,7 @@ void parseSetDataResponse(final Map descMap) {
             if (isMoesCoverSwitch()) {
                 logDebug("parse (03): Moes Cover Calibration DP ${dp} value = ${dataValue}")
             }
-            else {
+            else {      // all other models - this is the Current position
                 if (dataValue >= 0 && dataValue <= 100) {
                     if (invertPosition == true) {
                         dataValue = 100 - dataValue
@@ -701,8 +704,12 @@ void parseSetDataResponse(final Map descMap) {
             logDebug("parse (09): Moes motor reversal DP ${dp} value = ${dataValue}")
             break
 
+        case 0x0A:      // (10) "Total Time" 0..120000 milliseconds (2 minutes) plantation shutter
+            logDebug("parse (10): Total Time (DP ${dp}) value = ${dataValue} ms")   
+            break
+
         case 0x0B :     // (11) situation_set - enum ["fully_open", "fully_close"]
-            logDebug("parse (11): isZM85EL=${isZM85EL()} situation_set = ${ZM85EL_SITUATION_SET[dataValue as int]} (value = ${dataValue})")
+            logDebug("parse (11): isZM85EL=${isZM85EL()} isPlantationShutter=${isPlantationShutter()} ->  situation_set = ${ZM85EL_SITUATION_SET[dataValue as int]} (value = ${dataValue})")
             break
 
         case 0x0C :     // (12) fault -     Bitmap
@@ -723,7 +730,7 @@ void parseSetDataResponse(final Map descMap) {
             break
 
         case 0x10 :     // (16) ZM85EL_BORDER
-            logDebug("parse (16): isZM85EL=${isZM85EL()} BORDER = ${ZM85EL_BORDER[dataValue as int]} (value = ${dataValue})")
+            logDebug("parse (16): isZM85EL=${isZM85EL()} isPlantationShutter=${isPlantationShutter()} -> BORDER = ${ZM85EL_BORDER[dataValue as int]} (value = ${dataValue})")
             break
 
         case 0x13 :     // (19) position_best - Integer    (0..100)
@@ -735,21 +742,36 @@ void parseSetDataResponse(final Map descMap) {
             break
 
         case 0x65 :     // (101) DP_ID_MODE:    //  enum 0: tilt , 1: lift
-            String modeText = MODE_MAP[dataValue]
-            if (modeText != null) {
-                logDebug("parse (101): mode=${modeText}")
-                updateMode(dataValue)
-            } else {
-                logWarn "parse: Unexpected DP_ID_MODE dataValue=${dataValue}"
+            if (isPlantationShutter()) {
+                logDebug("parse (101): Plantation Shutter Child Lock =${dataValue}")
+            }
+            else {
+                String modeText = MODE_MAP[dataValue]
+                if (modeText != null) {
+                    logDebug("parse (101): mode=${modeText}")
+                    updateMode(dataValue)
+                } else {
+                    logWarn "parse: Unexpected DP_ID_MODE dataValue=${dataValue}"
+                }
             }
             break
 
         case 0x66 :     // (102) AM43 factory reset
-            logDebug('parse (102): AM43 factory reset')
+            if (isPlantationShutter()) {
+                logDebug("parse (102): Plantation Shutter set mode =${dataValue}")
+            }
+            else {
+                logDebug('parse (102): AM43 factory reset')
+            }
             break
 
         case 0x67 :      // (103) ZM25TQ UP limit (when direction is Forward; probably reversed in Backward direction?) // AM43 'set_upper_limit'
-            logDebug("parse (103): ZM25TQ/AM43 Up limit was ${dataValue == 0 ? 'reset' : 'set'} (direction:${settings.direction}) (raw:${dataValue})")
+            if (isPlantationShutter()) {
+                logDebug("parse (103): Plantation Shutter Motor operating mode =${dataValue}")
+            }
+            else {  
+                logDebug("parse (103): ZM25TQ/AM43 Up limit was ${dataValue == 0 ? 'reset' : 'set'} (direction:${settings.direction}) (raw:${dataValue})")
+            }
             break
 
         case 0x68 :      // (104) ZM25TQ Middle limit   // AM43 'set_bottom_limit'
@@ -961,7 +983,7 @@ void close() {  // 0 %
         if (isTS130F()) {
             sendZigbeeCommands(zigbee.command(0x0102, dpCommandClose as int, [destEndpoint:0x01], delay = 200))
         }
-        else if (isZM85EL()) {    // situation_set
+        else if (isZM85EL() || isPlantationShutter()) {    // situation_set
             setPosition(0)
         }
         else {
@@ -985,7 +1007,7 @@ void open() {   // 100 %
         if (isTS130F()) {
             sendZigbeeCommands(zigbee.command(0x0102, dpCommandOpen as int, [destEndpoint:0x01], delay = 200))
         }
-        else if (isZM85EL()) {    // situation_set ?
+        else if (isZM85EL() || isPlantationShutter()) {    // situation_set ?
             setPosition(100)
         }
         else {
