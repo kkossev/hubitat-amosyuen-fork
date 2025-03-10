@@ -46,10 +46,9 @@
  * 3.5.0 (2025-03-08) [kkossev]   - secured settings.mode and settings.direction for null values; added add checkDriverVersion(); added TS0601 _TZE284_myikb7qz; _TZE200_9p5xmj5r Hiladuo Motorized roller shade; Lidl _TZB000_42ha4rsc
  *                                  added _TZE204_57hjqelq _TZE200_axgvo9jh _TZE200_zxxfv8wi _TZE204_lh3arisb _TZE200_eegnwoyw _TZE600_ogyg1y6b _TZE200_cpbo62rn _TZE200_libht6ua  _TZE200_zvo63cmo _TZE200_g5xqosu7 _TZE204_g5xqosu7 _TZE204_r0jdjrvi _TZE200_p2qzzazi _TZE200_clm4gdw4 _TZE200_2vfxweng _TZE204_2rvvqjoa _TZE200_zyrdrmno _TZE200_p6vz3wzt _TZE200_jhkttplm _TZE200_5nldle7w
  *                                  hopefully fixed _TZE200_pw7mji0l setlevel position; added _TZE200_eevqq1uv ; added _TZE200_icka1clh AM43; added TS011F manufacturers _TZ3000_8h7wgocw _TZ3000_e3vhyirx _TZ3000_yruungrl _TZ3000_jwv3cwak _TZ3000_74hsp7qy _TZ3210_dwytrmda
- * 3.5.1 (2025-03-10) [kkossev]   - (dev. branch) - TS0601 _TZE284_myikb7qz Tuya DPs updates - Tnx @dan18 (uses ZM85 calibration commands?) 
+ * 3.5.1 (2025-03-10) [kkossev]   - (dev. branch) - TS0601 _TZE284_myikb7qz Tuya DPs updates - Tnx @dan18 (uses ZM85 calibration commands?) ; added Ping() command
  *
  *                                TODO: replace Presence w/ healthCheck
- *                                TODO: add Ping() command
  *                                TODO: evaluate whether adding retries for setPos is possible : https://community.hubitat.com/t/release-zemismart-zigbee-blind-driver/67525/371?u=kkossev
  */
 
@@ -59,7 +58,7 @@ import groovy.transform.Field
 import hubitat.zigbee.zcl.DataType
 
 private String textVersion() {
-    return '3.5.0 - 2025-03-10 9:20 PM'
+    return '3.5.1 - 2025-03-10 10:15 PM'
 }
 
 private String textCopyright() {
@@ -83,6 +82,8 @@ metadata {
 
         attribute 'speed', 'number'
         attribute 'targetPosition', 'number'
+        attribute 'healthStatus', 'enum', ['unknown', 'offline', 'online']
+        attribute 'rtt', 'number'
 
         command 'configure', [[name: '*** will load all defaults! ***']]
         command 'push',      [[name: 'button number*', type: 'NUMBER', description: '1: Open, 2: Close, 3: Stop, 4: Step Open, 5: Step Close']]
@@ -93,6 +94,8 @@ metadata {
                 [name:'cmd', type: 'ENUM', description: 'command', constraints: (settableParsMap.keySet() as List)],
                 [name:'val', type: 'STRING', description: 'preference parameter value', constraints: ['STRING']]
         ]
+        command 'ping'
+
         if (_DEBUG == true) {
             command 'test', [[name: 'test', type: 'STRING', description: 'test']]
         }
@@ -229,6 +232,10 @@ metadata {
 @Field final int POSITION_UPDATE_TIMEOUT = 15000    //  in milliseconds
 @Field final int INVALID_POSITION = -1
 @Field final int MIN_STEP = 10
+@Field static final Integer COMMAND_TIMEOUT = 10             // timeout time in seconds
+@Field static final Integer MAX_PING_MILISECONDS = 10000     // rtt more than 10 seconds will be ignored
+@Field static final int PING_ATTR_ID = 0x01
+@Field static final Integer PRESENCE_COUNT_THRESHOLD = 3     // missing 3 checks will set the device healthStatus to offline
 
 @Field final int tuyaMovingState =     0xf000        //   type: enum8
 @Field final int tuyaCalibration =     0xf001        //   type: enum8
@@ -448,6 +455,7 @@ void parse(String description) {
         logWarn "parse: Unhandled description=${description}"
         return null
     }
+    unscheduleCommandTimeoutCheck(state)
     updatePresence(true)
     final Map descMap = zigbee.parseDescriptionAsMap(description)
     if (descMap.clusterInt != CLUSTER_TUYA) {
@@ -490,9 +498,14 @@ void parseNonTuyaMessage(final Map descMap) {
     if (descMap == null) {
         return
     }
-    if (descMap.cluster == '0400' && descMap.attrId == '0000') {
-        final int rawLux = Integer.parseInt(descMap.value, 16)
-        illuminanceEvent(rawLux)
+    if (descMap.cluster == '0000' && descMap.attrId == '0001') {
+        if (state.states?.isPing ?: false) {
+            handlePingResponse()
+        }
+        else {
+            logTrace "Tuya check-in message (attribute ${descMap.attrId} reported: ${descMap.value})"
+        }
+        return
     }
     else if (descMap?.clusterId == '0102' || descMap?.cluster == '0102') {
         // windowCovering standard cluster
@@ -859,7 +872,7 @@ private void updatePosition(final int position) {
     logDebug "updatePosition(): position=${position}"
     sendEvent(name: 'position', value: position, unit: '%')
     sendEvent(name: 'level', value: position, unit: '%')
-    if (position <= maxClosedPosition) {
+    if (position <= settings?.maxClosedPosition) {
         sendEvent(name:'switch', value: 'off')
     }
     else {
@@ -1351,6 +1364,93 @@ void calibrate(String par=null, String val=null ) {
     }
     logDebug "calibrate: executed <b>$func</b>(<b>$val</b>)"
 }
+
+private void scheduleCommandTimeoutCheck(int delay = COMMAND_TIMEOUT) {
+    if (state.states == null) { state.states = [:] }
+    state.states?.isTimeoutCheck = true
+    runIn(delay, 'deviceCommandTimeout')
+}
+
+void unscheduleCommandTimeoutCheck(final Map state) {
+    if (state.states == null) { state.states = [:] }
+    if (state.states?.isTimeoutCheck == true) {
+        state.states?.isTimeoutCheck = false
+        unschedule('deviceCommandTimeout')
+    }
+}
+
+void deviceCommandTimeout() {
+    logWarn 'no response received (sleepy device or offline?)'
+    sendRttEvent('timeout')
+    if (state.stats == null) { state.stats = [:] }  ; if (state.health == null) { state.health = [:] }
+    state.stats?.pingsFail = (state.stats?.pingsFail ?: 0) + 1
+    if (state.health?.isHealthCheck == true) {
+        logWarn 'device health check failed!'
+        state.health?.checkCtr3 = (state.health?.checkCtr3 ?: 0 ) + 1
+        if (state.health?.checkCtr3 >= PRESENCE_COUNT_THRESHOLD) {
+            if ((device.currentValue('healthStatus') ?: 'unknown') != 'offline' ) {
+                sendHealthStatusEvent('offline')
+            }
+        }
+        state.health['isHealthCheck'] = false
+    }
+}
+
+public void sendRttEvent(String value=null) {
+    Long now = new Date().getTime()
+    if (state.lastTx == null ) { state.lastTx = [:] }
+    int timeRunning = now.toInteger() - (state.lastTx?.pingTime ?: now).toInteger()
+    String descriptionText = "Round-trip time is ${timeRunning} ms (min=${state.stats?.pingsMin} max=${state.stats?.pingsMax} average=${state.stats?.pingsAvg})"
+    if (value == null) {
+        logInfo "${descriptionText}"
+        sendEvent(name: 'rtt', value: timeRunning, descriptionText: descriptionText, unit: 'ms', type: 'physical')
+    }
+    else {
+        descriptionText = "Round-trip time : ${value}"
+        logInfo "${descriptionText}"
+        sendEvent(name: 'rtt', value: value, descriptionText: descriptionText, type: 'physical')
+    }
+}
+
+
+public void ping() {
+    if (state.lastTx == null ) { state.lastTx = [:] } ; state.lastTx?.pingTime = new Date().getTime()
+    if (state.states == null ) { state.states = [:] } ; state.states?.isPing = true
+    scheduleCommandTimeoutCheck()
+    int  pingAttr = PING_ATTR_ID
+    sendZigbeeCommands(zigbee.readAttribute(zigbee.BASIC_CLUSTER, pingAttr, [:], 0) ) 
+    logDebug 'ping...'
+}
+
+
+@Field static final int ROLLING_AVERAGE_N = 10
+private BigDecimal approxRollingAverage(BigDecimal avgPar, BigDecimal newSample) {
+    BigDecimal avg = avgPar
+    if (avg == null || avg == 0) { avg = newSample }
+    avg -= avg / ROLLING_AVERAGE_N
+    avg += newSample / ROLLING_AVERAGE_N
+    return avg
+}
+
+void handlePingResponse() {
+    Long now = new Date().getTime()
+    if (state.lastRx == null) { state.lastRx = [:] } ; if (state.lastTx == null) { state.lastTx = [:] } ; if (state.stats == null) { state.stats = [:] ; state.stats['pingsOK'] = 0 }
+    state.lastRx?.checkInTime = now
+
+    int timeRunning = now.toInteger() - (state.lastTx?.pingTime ?: '0').toInteger()
+    if (timeRunning > 0 && timeRunning < MAX_PING_MILISECONDS) {
+        state.stats?.pingsOK = (state.stats?.pingsOK ?: 0) + 1
+        if (timeRunning < safeToInt((state.stats?.pingsMin ?: '9999'))) { state.stats?.pingsMin = timeRunning }
+        if (timeRunning > safeToInt((state.stats?.pingsMax ?: '0')))   { state.stats?.pingsMax = timeRunning }
+        state.stats?.pingsAvg = approxRollingAverage(safeToDouble(state.stats?.pingsAvg), safeToDouble(timeRunning)) as int
+        sendRttEvent()
+    }
+    else {
+        logWarn "unexpected ping timeRunning=${timeRunning} "
+    }
+    state.states['isPing'] = false
+}
+
 
 void test(final String par) {
     logWarn "test: ${par}"
