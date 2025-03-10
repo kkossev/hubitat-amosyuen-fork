@@ -46,19 +46,19 @@
  * 3.5.0 (2025-03-08) [kkossev]   - secured settings.mode and settings.direction for null values; added add checkDriverVersion(); added TS0601 _TZE284_myikb7qz; _TZE200_9p5xmj5r Hiladuo Motorized roller shade; Lidl _TZB000_42ha4rsc
  *                                  added _TZE204_57hjqelq _TZE200_axgvo9jh _TZE200_zxxfv8wi _TZE204_lh3arisb _TZE200_eegnwoyw _TZE600_ogyg1y6b _TZE200_cpbo62rn _TZE200_libht6ua  _TZE200_zvo63cmo _TZE200_g5xqosu7 _TZE204_g5xqosu7 _TZE204_r0jdjrvi _TZE200_p2qzzazi _TZE200_clm4gdw4 _TZE200_2vfxweng _TZE204_2rvvqjoa _TZE200_zyrdrmno _TZE200_p6vz3wzt _TZE200_jhkttplm _TZE200_5nldle7w
  *                                  hopefully fixed _TZE200_pw7mji0l setlevel position; added _TZE200_eevqq1uv ; added _TZE200_icka1clh AM43; added TS011F manufacturers _TZ3000_8h7wgocw _TZ3000_e3vhyirx _TZ3000_yruungrl _TZ3000_jwv3cwak _TZ3000_74hsp7qy _TZ3210_dwytrmda
- * 3.5.1 (2025-03-10) [kkossev]   - (dev. branch) - TS0601 _TZE284_myikb7qz Tuya DPs updates - Tnx @dan18 (uses ZM85 calibration commands?) ; added Ping() command
+ * 3.5.1 (2025-03-10) [kkossev]   - (dev. branch) - TS0601 _TZE284_myikb7qz Tuya DPs updates - Tnx @dan18 (does it use ZM85 calibration commands?) ; added Ping() command; added Refresh() command; finally replaced Presence w/ healthCheck !
  *
- *                                TODO: replace Presence w/ healthCheck
  *                                TODO: evaluate whether adding retries for setPos is possible : https://community.hubitat.com/t/release-zemismart-zigbee-blind-driver/67525/371?u=kkossev
  */
 
 //import groovy.json.JsonOutput
 //import hubitat.helper.HexUtils
 import groovy.transform.Field
+
 import hubitat.zigbee.zcl.DataType
 
 private String textVersion() {
-    return '3.5.1 - 2025-03-10 10:15 PM'
+    return '3.5.1 - 2025-03-10 11:50 PM'
 }
 
 private String textCopyright() {
@@ -71,14 +71,14 @@ metadata {
     definition(name: 'ZemiSmart Zigbee Blind', namespace: 'amosyuen', author: 'Amos Yuen', importUrl: 'https://raw.githubusercontent.com/amosyuen/hubitat-zemismart-zigbee/development/Zemismart%20Zigbee%20Blind.groovy', singleThreaded: true ) {
         capability 'Actuator'
         capability 'Configuration'
-        capability 'PresenceSensor'
+        //capability 'PresenceSensor'
+        capability 'HealthCheck'        // finally, replaced the misused Presence capability starting from version 3.5.1
         capability 'PushableButton'
         capability 'WindowShade'
-        //capability 'WindowBlind'
         capability 'Switch'
         capability 'SwitchLevel'
         capability 'Battery'
-        //capability 'Refresh'
+        capability 'Refresh'
 
         attribute 'speed', 'number'
         attribute 'targetPosition', 'number'
@@ -213,6 +213,8 @@ metadata {
             input('substituteOpenClose', 'bool', title: 'Substitute Open/Close commands with SetPosition',  description: "Turn this option on if your motor does not work in 'lift' mode", required: true, defaultValue: false)
             input('positionReportTimeout', 'number', title: 'Position report timeout, ms', description: 'The maximum time between position reports', required: true, defaultValue: POSITION_UPDATE_TIMEOUT)
             input('forcedTS130F', 'bool', title: 'Force TS130F Model',  description: 'Force TS130F model if Data section shows endpointId: <b>F2</b>', required: true, defaultValue: false)
+            input name: 'healthCheckMethod', type: 'enum', title: '<b>Healthcheck Method</b>', options: HealthcheckMethodOpts.options, defaultValue: HealthcheckMethodOpts.defaultValue, required: true, description: 'Method to check device online/offline status.'
+            input name: 'healthCheckInterval', type: 'enum', title: '<b>Healthcheck Interval</b>', options: HealthcheckIntervalOpts.options, defaultValue: HealthcheckIntervalOpts.defaultValue, required: true, description: 'How often the hub will check the device health.<br>3 consecutive failures will result in status "offline"'
         }
     }
 }
@@ -228,20 +230,26 @@ metadata {
 @Field final Map DIRECTION_MAP_REVERSE = DIRECTION_MAP.collectEntries { [(it.value): it.key] }
 @Field final List DIRECTIONS = DIRECTION_MAP*.value
 @Field final int CHECK_FOR_RESPONSE_INTERVAL_SECONDS = 60
-@Field final int HEARTBEAT_INTERVAL_SECONDS = 4000 // a little more than 1 hour
-@Field final int POSITION_UPDATE_TIMEOUT = 15000    //  in milliseconds
+@Field final int HEARTBEAT_INTERVAL_SECONDS = 4000           // a little more than 1 hour
+@Field final int POSITION_UPDATE_TIMEOUT = 15000             //  in milliseconds
 @Field final int INVALID_POSITION = -1
 @Field final int MIN_STEP = 10
 @Field static final Integer COMMAND_TIMEOUT = 10             // timeout time in seconds
 @Field static final Integer MAX_PING_MILISECONDS = 10000     // rtt more than 10 seconds will be ignored
 @Field static final int PING_ATTR_ID = 0x01
 @Field static final Integer PRESENCE_COUNT_THRESHOLD = 3     // missing 3 checks will set the device healthStatus to offline
+@Field static final Map HealthcheckMethodOpts = [            // used by healthCheckMethod
+    defaultValue: 1, options: [0: 'Disabled', 1: 'Activity check', 2: 'Periodic polling']
+]
+@Field static final Map HealthcheckIntervalOpts = [          // used by healthCheckInterval
+    defaultValue: 240, options: [2: 'Every 2 Mins', 10: 'Every 10 Mins', 30: 'Every 30 Mins', 60: 'Every 1 Hour', 240: 'Every 4 Hours', 720: 'Every 12 Hours']
+]
 
-@Field final int tuyaMovingState =     0xf000        //   type: enum8
-@Field final int tuyaCalibration =     0xf001        //   type: enum8
-@Field final int tuyaMotorReversal =   0xf002        //   type: enum8
-@Field final int moesCalibrationTime = 0xf003        //   type: uint16
-@Field final Map ZM85EL_MODE = [0: 'morning', 1: 'night']    // DP=4; enum
+@Field final int tuyaMovingState =     0xf000                //   type: enum8
+@Field final int tuyaCalibration =     0xf001                //   type: enum8
+@Field final int tuyaMotorReversal =   0xf002                //   type: enum8
+@Field final int moesCalibrationTime = 0xf003                //   type: uint16
+@Field final Map ZM85EL_MODE = [0: 'morning', 1: 'night']    //   DP=4; enum
 @Field final Map ZM85EL_SITUATION_SET = [0: 'fully_open', 1: 'fully_close']    // DP=11; enum
 @Field final Map ZM85EL_BORDER = [0: 'up', 1: 'down', 2: 'up_delete', 3: 'down_delete', 4: 'remove_top_bottom']    // DP=16; enum
 @Field final Map ZM85EL_CLICK_CONTROL = [0: 'up', 1: 'down']    // DP=20; enum
@@ -317,10 +325,38 @@ void installed() {
     configure()
 }
 
+void checkHealthStatusConfiguration() {
+    final int healthMethod = (settings.healthCheckMethod as Integer) ?: 0
+    if (healthMethod == 1 || healthMethod == 2) {                            //    [0: 'Disabled', 1: 'Activity check', 2: 'Periodic polling']
+        // schedule the periodic timer
+        final int interval = (settings.healthCheckInterval as Integer) ?: 0
+        if (interval > 0) {
+            log.info "scheduling health check every ${interval} minutes by ${HealthcheckMethodOpts.options[healthCheckMethod as int]} method"
+            scheduleDeviceHealthCheck(interval, healthMethod)
+        }
+    }
+    else {
+        unScheduleDeviceHealthCheck()        // unschedule the periodic job, depending on the healthMethod
+        log.info 'Health Check is disabled!'
+    }
+    if (device.currentValue('presence') != null) {
+        device.deleteCurrentState('presence')   // deprecated!
+    }
+    if (device.currentValue('healthStatus') == null) {
+        sendHealthStatusEvent('unknown')
+    }
+}
+
 // This method is called when the preferences of a device are updated.
 void updated() {
-    configure(fullInit = false)
+    configure(fullInit = false) // calls unschedule() !
     logDebug("updated ${device.displayName} model=${getModel()} manufacturer=${device.getDataValue('manufacturer')}")
+    // added 2025/03/10
+    checkDriverVersion()
+    if (settings.enableDebugLog) {
+        runIn(86400, 'logsOff')
+    }
+    checkHealthStatusConfiguration()
 }
 
 // version	3.4.1 - 2025-03-08 12:24 PM
@@ -329,7 +365,8 @@ void checkDriverVersion() {
         logDebug "checkDriverVersion: updating the settings from the current driver version ${state.driverVersion} to the new version ${textVersion()}"
         logInfo "Updated to version ${textVersion()}"
         state.driverVersion = textVersion()
-        configure(false)
+        configure(fullInit = false) 
+        checkHealthStatusConfiguration()
     }
 }
 
@@ -338,7 +375,7 @@ void configure(boolean fullInit = true) {
     state.version = textVersion()
     state.copyright = textCopyright()
 
-    if (state.lastHeardMillis == null) { state.lastHeardMillis = 0 }
+    //if (state.lastHeardMillis == null) { state.lastHeardMillis = 0 }  // not used anymore
     if (state.target == null || state.target < 0 || state.target > 100) { state.target = 0 }
     state.isTargetRcvd = false
 
@@ -351,6 +388,7 @@ void configure(boolean fullInit = true) {
     runIn(2, 'setDirection')
 
     if (settings.enableInfoLog == null || fullInit == true) { device.updateSetting('enableInfoLog', [value: true, type: 'bool'])  }
+    if (settings.enableDebugLog == null || fullInit == true) { device.updateSetting('enableDebugLog', [value: false, type: 'bool']) }
     if (settings.advancedOptions == null || fullInit == true) { device.updateSetting('advancedOptions', [value: false, type: 'bool']) }
 
     // Reset the Advanced Options parameters to their default values depending on the model/manufacturer
@@ -363,6 +401,8 @@ void configure(boolean fullInit = true) {
     if (settings.maxClosedPosition == null || fullInit == true) { device.updateSetting('maxClosedPosition', [value: 1, type: 'number']) }
     if (settings.minOpenPosition == null || fullInit == true) { device.updateSetting('minOpenPosition', [value: 99, type: 'number']) }
     if (settings.forcedTS130F == null || fullInit == true) { device.updateSetting('forcedTS130F', [value: false, type: 'bool']) }
+    if (fullInit || settings?.healthCheckMethod == null) { device.updateSetting('healthCheckMethod', [value: HealthcheckMethodOpts.defaultValue.toString(), type: 'enum']) }
+    if (fullInit || settings?.healthCheckInterval == null) { device.updateSetting('healthCheckInterval', [value: HealthcheckIntervalOpts.defaultValue.toString(), type: 'enum']) }
 
     if (isZM85EL()) {
         logDebug "isZM85EL() = ${isZM85EL()}"
@@ -451,12 +491,15 @@ void setMode() {
 
 void parse(String description) {
     checkDriverVersion()    // added 03/08/2025
+    if (state.stats != null) { state.stats?.rxCtr= (state.stats?.rxCtr ?: 0) + 1 } else { state.stats = [:] }  // updateRxStats(state) // +1 ms
+    if (state.lastRx != null) { state.lastRx?.timeStamp = unix2formattedDate(now()) } else { state.lastRx = [:] }
+    unscheduleCommandTimeoutCheck()
+    setHealthStatusOnline()             // updatePresence(true) // depricated! replaced with healthCheckMethod
+
     if (description == null || (!description.startsWith('catchall:') && !description.startsWith('read attr -'))) {
         logWarn "parse: Unhandled description=${description}"
         return null
     }
-    unscheduleCommandTimeoutCheck(state)
-    updatePresence(true)
     final Map descMap = zigbee.parseDescriptionAsMap(description)
     if (descMap.clusterInt != CLUSTER_TUYA) {
         parseNonTuyaMessage(descMap)
@@ -884,7 +927,7 @@ private void updatePosition(final int position) {
         stopPositionReportTimeout()    // added 12/30/2022
     }
 }
-
+/* finally deprecated!
 private void updatePresence(final boolean present) {
     //logDebug "updatePresence: present=${present}"
     if (present) {
@@ -894,6 +937,7 @@ private void updatePresence(final boolean present) {
     state.waitingForResponseSinceMillis = null
     sendEvent(name: 'presence', value: present ? 'present' : 'not present')
 }
+*/
 
 private void updateSpeed(final int speed) {
     logDebug("updateSpeed: speed=${speed}")
@@ -976,9 +1020,15 @@ private void updateWindowShadeArrived(int positionParam=null) {
 //
 
 void refresh() {
-    logDebug 'Refresh called...'
     checkDriverVersion()
-    sendZigbeeCommands(zigbee.onOffRefresh())
+    if (getModel()  == 'TS0601') {
+        logDebug 'refresh(): queryAllTuyaDP()'
+        sendZigbeeCommands(zigbee.command(0xEF00, 0x03))
+    }
+    else {
+        logDebug 'Refresh(): onOff'
+        sendZigbeeCommands(zigbee.onOffRefresh())
+    }
 }
 
 void close() {  // 0 %
@@ -1179,8 +1229,10 @@ void endOfMovement() {
 //
 
 private void sendTuyaCommand(int dp, int dpType, int fnCmd, int fnCmdLength) {
+    /* depricated !
     state.waitingForResponseSinceMillis = now()
     checkForResponse()
+    */
 
     String dpHex = zigbee.convertToHexString(dp, 2)
     String dpTypeHex = zigbee.convertToHexString(dpType, 2)
@@ -1198,6 +1250,7 @@ private String randomPacketId() {
     return zigbee.convertToHexString(new Random().nextInt(65536), 4)
 }
 
+/* depricated !
 void checkForResponse() {
     //logDebug "checkForResponse: waitingForResponseSinceMillis=${state.waitingForResponseSinceMillis}"
     if (state.waitingForResponseSinceMillis == null) {
@@ -1212,7 +1265,9 @@ void checkForResponse() {
         runInMillis(waitMillis, checkForResponse, [overwrite: true])
     }
 }
+*/
 
+/* depricated !
 void checkHeartbeat() {
     int waitMillis = (HEARTBEAT_INTERVAL_SECONDS * 1000
             - (now() - state.lastHeardMillis))
@@ -1223,6 +1278,7 @@ void checkHeartbeat() {
         runInMillis(waitMillis, checkHeartbeat, [overwrite: true])
     }
 }
+*/
 
 private void logInfo(final String text) {
     if (!enableInfoLog) {
@@ -1365,13 +1421,86 @@ void calibrate(String par=null, String val=null ) {
     logDebug "calibrate: executed <b>$func</b>(<b>$val</b>)"
 }
 
+String getCron(int timeInSeconds) {
+    final Random rnd = new Random()
+    int minutes = (timeInSeconds / 60 ) as int
+    int  hours = (minutes / 60 ) as int
+    if (hours > 23) { hours = 23 }
+    String cron
+    if (timeInSeconds < 60) { cron = "*/$timeInSeconds * * * * ? *" }
+    else {
+        if (minutes < 60) {   cron = "${rnd.nextInt(59)} ${rnd.nextInt(9)}/$minutes * ? * *" }
+        else {                cron = "${rnd.nextInt(59)} ${rnd.nextInt(59)} */$hours ? * *"  }
+    }
+    return cron
+}
+
+private void scheduleDeviceHealthCheck(final int intervalMins, final int healthMethod) {
+    if (healthMethod == 1 || healthMethod == 2)  {
+        String cron = getCron(intervalMins * 60)
+        schedule(cron, 'deviceHealthCheck')
+        logDebug "deviceHealthCheck is scheduled every ${intervalMins} minutes"
+    }
+    else {
+        logWarn 'deviceHealthCheck is not scheduled!'
+        unschedule('deviceHealthCheck')
+    }
+}
+
+private void unScheduleDeviceHealthCheck() {
+    unschedule('deviceHealthCheck')
+    device.deleteCurrentState('healthStatus')
+    logWarn 'device health check is disabled!'
+}
+
+// called when any event was received from the Zigbee device in the parse () method.
+private void setHealthStatusOnline() {
+    if (state.health == null) { state.health = [:] }
+    state.health?.checkCtr3  = 0
+    if (!((device.currentValue('healthStatus') ?: 'unknown') in ['online'])) {
+        sendHealthStatusEvent('online')
+        logInfo 'is now online!'
+    }
+}
+
+private void deviceHealthCheck() {
+    checkDriverVersion()
+    if (state.health == null) { state.health = [:] }
+    int ctr = state.health?.checkCtr3 ?: 0
+    if (ctr  >= PRESENCE_COUNT_THRESHOLD) {
+        if ((device.currentValue('healthStatus') ?: 'unknown') != 'offline' ) {
+            logWarn 'not present!'
+            sendHealthStatusEvent('offline')
+        }
+    }
+    else {
+        logDebug "deviceHealthCheck - online (notPresentCounter=${(ctr + 1)})"
+    }
+    state.health?.checkCtr3 = ctr + 1
+    if (settings?.healthCheckMethod as int == 2) {
+        state.health?.isHealthCheck = true
+        ping()  // proactively ping the device...
+    }
+}
+
+private void sendHealthStatusEvent(final String value) {
+    String descriptionText = "healthStatus changed to ${value}"
+    sendEvent(name: 'healthStatus', value: value, descriptionText: descriptionText, isStateChange: true, type: 'digital')
+    if (value == 'online') {
+        logInfo "${descriptionText}"
+    }
+    else {
+        if (settings?.enableInfoLog) { log.warn "${device.displayName}} <b>${descriptionText}</b>" }
+    }
+}
+
 private void scheduleCommandTimeoutCheck(int delay = COMMAND_TIMEOUT) {
     if (state.states == null) { state.states = [:] }
     state.states?.isTimeoutCheck = true
     runIn(delay, 'deviceCommandTimeout')
 }
 
-void unscheduleCommandTimeoutCheck(final Map state) {
+void unscheduleCommandTimeoutCheck() {
     if (state.states == null) { state.states = [:] }
     if (state.states?.isTimeoutCheck == true) {
         state.states?.isTimeoutCheck = false
@@ -1451,6 +1580,17 @@ void handlePingResponse() {
     state.states['isPing'] = false
 }
 
+String unix2formattedDate(Long unixTime) {
+    try {
+        if (unixTime == null) { return null }
+        /* groovylint-disable-next-line NoJavaUtilDate */
+        Date date = new Date(unixTime.toLong())
+        return date.format('yyyy-MM-dd HH:mm:ss.SSS', location.timeZone)
+    } catch (e) {
+        logDebug "Error formatting date: ${e.message}. Returning current time instead."
+        return new Date().format('yyyy-MM-dd HH:mm:ss.SSS', location.timeZone)
+    }
+}
 
 void test(final String par) {
     logWarn "test: ${par}"
