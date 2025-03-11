@@ -46,7 +46,7 @@
  * 3.5.0 (2025-03-08) [kkossev]   - secured settings.mode and settings.direction for null values; added add checkDriverVersion(); added TS0601 _TZE284_myikb7qz; _TZE200_9p5xmj5r Hiladuo Motorized roller shade; Lidl _TZB000_42ha4rsc
  *                                  added _TZE204_57hjqelq _TZE200_axgvo9jh _TZE200_zxxfv8wi _TZE204_lh3arisb _TZE200_eegnwoyw _TZE600_ogyg1y6b _TZE200_cpbo62rn _TZE200_libht6ua  _TZE200_zvo63cmo _TZE200_g5xqosu7 _TZE204_g5xqosu7 _TZE204_r0jdjrvi _TZE200_p2qzzazi _TZE200_clm4gdw4 _TZE200_2vfxweng _TZE204_2rvvqjoa _TZE200_zyrdrmno _TZE200_p6vz3wzt _TZE200_jhkttplm _TZE200_5nldle7w
  *                                  hopefully fixed _TZE200_pw7mji0l setlevel position; added _TZE200_eevqq1uv ; added _TZE200_icka1clh AM43; added TS011F manufacturers _TZ3000_8h7wgocw _TZ3000_e3vhyirx _TZ3000_yruungrl _TZ3000_jwv3cwak _TZ3000_74hsp7qy _TZ3210_dwytrmda
- * 3.5.1 (2025-03-10) [kkossev]   - (dev. branch) - TS0601 _TZE284_myikb7qz Tuya DPs updates - Tnx @dan18 (does it use ZM85 calibration commands?) ; added Ping() command; added Refresh() command; finally replaced Presence w/ healthCheck !
+ * 3.5.1 (2025-03-11) [kkossev]   - TS0601 _TZE284_myikb7qz Tuya DPs updates - Tnx @dan18 (does it use ZM85 calibration commands?) ; added Ping() command; added Refresh() command; finally replaced Presence w/ healthCheck !
  *
  *                                TODO: evaluate whether adding retries for setPos is possible : https://community.hubitat.com/t/release-zemismart-zigbee-blind-driver/67525/371?u=kkossev
  */
@@ -58,7 +58,7 @@ import groovy.transform.Field
 import hubitat.zigbee.zcl.DataType
 
 private String textVersion() {
-    return '3.5.1 - 2025-03-10 11:50 PM'
+    return '3.5.1 - 2025-03-11 8:00 PM'
 }
 
 private String textCopyright() {
@@ -437,11 +437,8 @@ void setDirection() {
     }
     catch (Exception e) {
         logWarn("setDirection: ${e}")
-        log.trace "direction: ${settings.direction}"
         device.removeSetting("direction")
-        log.trace "direction: ${settings.direction}"
         device.updateSetting('direction', [value: DEFAULT_DIRECTION.toString(), type: 'enum'])
-        log.trace "direction: ${settings.direction}"
     }
 }
 
@@ -546,7 +543,7 @@ void parseNonTuyaMessage(final Map descMap) {
             handlePingResponse()
         }
         else {
-            logTrace "Tuya check-in message (attribute ${descMap.attrId} reported: ${descMap.value})"
+            logDebug "Tuya check-in message (attribute ${descMap.attrId} reported: ${descMap.value})"
         }
         return
     }
